@@ -1,122 +1,95 @@
-import React, { useState, useEffect } from 'react';
-import Sidebar from './components/Sidebar';
-import Header from './components/Header';
-import Dashboard from './views/Dashboard';
-import Users from './views/Users';
-import Subscriptions from './views/Subscriptions';
-import Products from './views/Products';
-import Health from './views/Health';
-import Login from './views/Login';
+import { useCallback, useEffect, useState } from 'react'
+import { Activity, CreditCard, LayoutDashboard, LogOut, Megaphone, Menu, Moon, ScrollText, Settings as SettingsIcon, ShieldCheck, Sun, Users as UsersIcon } from 'lucide-react'
+import { app, modules } from './app.config.js'
+import { api, refresh, setSignedOutHandler, setToken } from './lib/api.js'
+import { ToastProvider } from './ui.jsx'
+import Login from './pages/Login.jsx'
+import Dashboard from './pages/Dashboard.jsx'
+import ModulePage from './pages/ModulePage.jsx'
+import Users from './pages/Users.jsx'
+import { Audit, Broadcast, Settings, Subscriptions, System } from './pages/SystemPages.jsx'
+import Security from './pages/Security.jsx'
 
-function App() {
-  const [token, setToken] = useState(localStorage.getItem('admin_token'));
-  const [currentView, setCurrentView] = useState('dashboard');
-  const [adminName, setAdminName] = useState('Yönetici');
+const systemPages = [
+  { key: 'users', title: 'Kullanıcılar', icon: UsersIcon, page: Users },
+  { key: 'subscriptions', title: 'Abonelikler', icon: CreditCard, page: Subscriptions, feature: 'subscriptions' },
+  { key: 'broadcast', title: 'Duyuru gönder', icon: Megaphone, page: Broadcast, feature: 'notifications' },
+  { key: 'audit', title: 'İşlem geçmişi', icon: ScrollText, page: Audit },
+  { key: 'system', title: 'Sistem durumu', icon: Activity, page: System },
+  { key: 'settings', title: 'Uygulama ayarları', icon: SettingsIcon, page: Settings },
+  { key: 'security', title: 'Hesap güvenliğim', icon: ShieldCheck, page: Security },
+]
+
+const route = () => window.location.hash.replace(/^#\/?/, '') || 'dashboard'
+
+export default function App() {
+  const [user, setUser] = useState(undefined) // undefined: oturum kontrol ediliyor
+  const [features, setFeatures] = useState({})
+  const [current, setCurrent] = useState(route)
+  const [open, setOpen] = useState(false)
+  const [theme, setTheme] = useState(() => localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'))
 
   useEffect(() => {
-    if (token) {
-      localStorage.setItem('admin_token', token);
-      verifyAdminRole();
-    } else {
-      localStorage.removeItem('admin_token');
-    }
-  }, [token]);
+    const root = document.documentElement
+    root.dataset.theme = theme
+    root.style.setProperty('--accent', theme === 'dark' ? app.accentDark : app.accent)
+    root.style.setProperty('--on-accent', theme === 'dark' ? '#10231e' : '#fff')
+    root.style.setProperty('--radius', `${app.radius}px`)
+    localStorage.setItem('theme', theme)
+  }, [theme])
 
-  const verifyAdminRole = async () => {
-    try {
-      const response = await fetch('/api/v1/auth/claims', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (response.status === 401) {
-        handleLogout();
-        return;
-      }
-      const result = await response.json();
-      if (result.success && result.data.includes('Admin')) {
-        // Find email or name from claims or mock name
-        setAdminName('Sistem Yöneticisi');
-      } else {
-        alert('Yetkisiz erişim. Bu panele sadece Admin yetkisine sahip kullanıcılar erişebilir.');
-        handleLogout();
-      }
-    } catch (err) {
-      console.error('Yetki doğrulaması yapılamadı:', err);
-      handleLogout();
-    }
-  };
+  const enter = useCallback(async () => {
+    const me = await api.get('/account')
+    if (!me.roles.includes('Admin')) { await api.post('/auth/logout'); setToken(null); throw new Error('Bu panele yalnızca yöneticiler girebilir.') }
+    setFeatures((await api.get('/app/config')).features)
+    setUser(me)
+  }, [])
 
-  const handleLogout = () => {
-    setToken(null);
-    localStorage.removeItem('admin_token');
-  };
+  useEffect(() => {
+    setSignedOutHandler(() => setUser(null))
+    const onHash = () => { setCurrent(route()); setOpen(false) }
+    window.addEventListener('hashchange', onHash)
+    refresh().then((ok) => (ok ? enter() : setUser(null))).catch(() => setUser(null))
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [enter])
 
-  const apiFetch = async (endpoint, options = {}) => {
-    if (!token) return null;
-    const headers = {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${token}`,
-      ...options.headers
-    };
-    try {
-      const response = await fetch(`/api/v1${endpoint}`, { ...options, headers });
-      if (response.status === 401) {
-        handleLogout();
-        return null;
-      }
-      const result = await response.json();
-      return result.data;
-    } catch (err) {
-      console.error(`API Hata (${endpoint}):`, err);
-      return null;
-    }
-  };
+  useEffect(() => { document.title = app.name }, [])
 
-  if (!token) {
-    return <Login onLoginSuccess={setToken} />;
+  if (user === undefined) return <p className="empty">Yükleniyor…</p>
+  if (!user) return <Login onSignedIn={enter} />
+
+  const signOut = async () => { try { await api.post('/auth/logout') } finally { setToken(null); setUser(null) } }
+  const visible = systemPages.filter((p) => !p.feature || features[p.feature]?.enabled)
+  const module = modules.find((m) => m.key === current)
+  const Page = visible.find((p) => p.key === current)?.page
+  const link = (item) => {
+    const Icon = item.icon
+    return <a key={item.key} href={`#/${item.key}`} aria-current={current === item.key ? 'page' : undefined}><Icon size={18} />{item.title}</a>
   }
 
-  const renderView = () => {
-    switch (currentView) {
-      case 'dashboard':
-        return <Dashboard apiFetch={apiFetch} />;
-      case 'users':
-        return <Users apiFetch={apiFetch} token={token} />;
-      case 'subscriptions':
-        return <Subscriptions apiFetch={apiFetch} />;
-      case 'products':
-        return <Products apiFetch={apiFetch} token={token} />;
-      case 'health':
-        return <Health />;
-      default:
-        return <Dashboard apiFetch={apiFetch} />;
-    }
-  };
-
   return (
-    <div style={{ display: 'flex', width: '100vw', height: '100vh' }}>
-      <Sidebar 
-        currentView={currentView} 
-        onViewChange={setCurrentView} 
-        adminName={adminName} 
-        onLogout={handleLogout} 
-      />
-      <div style={{ flexGrow: 1, display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
-        <Header 
-          currentView={currentView} 
-          onRefresh={() => {
-            // Trigger refresh logic on subview by updating key or calling ref
-            // Simple approach: trigger re-load of the current view
-            const prev = currentView;
-            setCurrentView('');
-            setTimeout(() => setCurrentView(prev), 10);
-          }} 
-        />
-        <main style={{ flexGrow: 1, padding: '32px', overflowY: 'auto' }}>
-          {renderView()}
+    <ToastProvider>
+      <div className="menu"><button className="btn icon" aria-label="Menü" aria-expanded={open} onClick={() => setOpen(!open)}><Menu size={18} /></button>{app.name}</div>
+      <div className="shell">
+        <aside className="side" data-open={open}>
+          <div className="brand">{app.name}</div>
+          <nav aria-label="Ana menü">
+            {link({ key: 'dashboard', title: 'Genel bakış', icon: LayoutDashboard })}
+            <p>İçerik</p>{modules.map(link)}
+            <p>Yönetim</p>{visible.map(link)}
+          </nav>
+          <footer>
+            <div><strong>{user.firstName} {user.lastName}</strong><div className="muted small">{user.email}</div></div>
+            <div className="actions">
+              <button className="btn icon" aria-label={theme === 'dark' ? 'Açık tema' : 'Koyu tema'} onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}</button>
+              <button className="btn" onClick={signOut}><LogOut size={16} />Çıkış yap</button>
+            </div>
+          </footer>
+        </aside>
+        <main onClick={() => open && setOpen(false)}>
+          {module ? <ModulePage key={module.key} module={module} /> : Page ? <Page /> : <Dashboard features={features} />}
         </main>
       </div>
-    </div>
-  );
+    </ToastProvider>
+  )
 }
-
-export default App;
